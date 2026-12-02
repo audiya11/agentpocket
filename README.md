@@ -37,8 +37,78 @@ AgentPocket is built on this starter kit (MIT, see `NOTICE.md`); the kit's Check
 
 ---
 
+## Live deployment — Aevum testnet (chain 44005)
+
+Deployed 2026-12-03 from the deployer wallet `0x93B000f05c85451f066cfe8ed4bC05fc7e9CB93F` with
+`make deploy-aevum`. Explorer contract verification is not available on the testnet explorer yet;
+the addresses below link to the explorer, and the full source is this repository at the commit that
+produced the deployment (bytecode is Shanghai-targeted, `contracts/foundry.toml`).
+
+| Contract | Address | Deploy tx |
+| --- | --- | --- |
+| AgentPocket | [`0x837a153F2f8496bb87b1de649677bF7c582a0Ab2`](https://explorer-test.qday.info/address/0x837a153F2f8496bb87b1de649677bF7c582a0Ab2) | [`0xd15fae6d…`](https://explorer-test.qday.info/tx/0xd15fae6d33be1d43d294b867ff04c243bd6f90d947303672b6d604556aa4a09a) |
+| Checkout (kit demo) | [`0x7025453879817a40fa1E6d4a8cecbE31EaF32499`](https://explorer-test.qday.info/address/0x7025453879817a40fa1E6d4a8cecbE31EaF32499) | [`0x0ca0aa3e…`](https://explorer-test.qday.info/tx/0x0ca0aa3e214a2e0d158bf64b52d5249013056560231eb27dc950bbb2f5e31e29) |
+| tUSD8 (QDay test token) | [`0x456569838f1d43009A91ebA4263147Afd7233483`](https://explorer-test.qday.info/address/0x456569838f1d43009A91ebA4263147Afd7233483) | — |
+
+### On-chain evidence: one full pocket lifecycle
+
+Pocket **#0** — owner `0x93B0…93F`, agent `0x0cA0aD60fA351e0A0e66d31E68238ed13DA5bed5`,
+merchant `0xFd15d2E82a17dad9A6EcdAb5bD32903595B974B7`, caps **2 tUSD8 per payment / 4 tUSD8 per day**,
+expiry 2026-12-09 22:15 UTC. Every step below is a real Aevum testnet transaction:
+
+| Step | Tx | Result |
+| --- | --- | --- |
+| Create pocket | [`0xbaf041ad…`](https://explorer-test.qday.info/tx/0xbaf041ad7e7ee8c01d001b7c50909a6a2dfc1252485c4e347737ca8825924f64) | Pocket #0 created |
+| Fund pocket (4 tUSD8) | [`0xee410146…`](https://explorer-test.qday.info/tx/0xee410146a23c9b69c459ead82439b1f0495ddb3880d560b56b9a0a8bfb17ee7e) | Balance 4 tUSD8 |
+| Agent pays 1.5 tUSD8 (in cap) | [`0xc903c07c…`](https://explorer-test.qday.info/tx/0xc903c07c0e032ed5917c4ab221ed5607412c9200765cd1504c17b79d66df82c7) | Paid; merchant +1.5 tUSD8 |
+| Agent tries 2.5 tUSD8 (over cap) | — (rejected at gas estimation, nothing broadcast) | Reverts `ExceedsPerPaymentCap(2500000, 2000000)` |
+| Relayed `payWithIntent` (1 tUSD8) | [`0x7ade5f4b…`](https://explorer-test.qday.info/tx/0x7ade5f4b1c25b885a9fb28e4ad666ff9759bdc9f1d288045bce60bb89f8c9264) | Agent signed off-chain, owner relayed; merchant +1 tUSD8 |
+| Owner revokes the pocket | [`0x8ffd4a3f…`](https://explorer-test.qday.info/tx/0x8ffd4a3f0893bd3e0f6551640310495459f46f6c1d458b24a85324445b734bcc) | Pocket revoked permanently |
+| Agent tries to pay after revoke | — (rejected at estimation) | Reverts `PocketIsRevoked(0)` |
+| Owner withdraws the rest | [`0x5e2006ab…`](https://explorer-test.qday.info/tx/0x5e2006ab4573a400212b535f2ff3de9c5111d5b30496f22e0fd6e4aa9dbde98f) | Remaining 1.5 tUSD8 back to the owner |
+
+Final state: merchant received exactly 2.5 tUSD8, the owner recovered 1.5 tUSD8, the pocket holds 0.
+No payment ever exceeded a cap, and revocation stopped the agent immediately — the contract enforced
+every rule, not the agent.
+
+### Safety model (summary)
+
+- **Custody with a ledger:** pocket funds sit in the contract, accounted per pocket, so caps bind a
+  real balance; one pocket can never spend another pocket's money.
+- **Caps are hard limits:** per-payment cap, daily cap with automatic UTC-day rollover, and expiry are
+  checked on every payment — including relayed `payWithIntent` payments.
+- **Owner stays in control:** only the owner funds, retunes, pauses, revokes and withdraws; withdrawal
+  works even after pause/revoke/expiry, so funds are never trapped.
+- **Agents are constrained, not trusted:** only the pocket's agent can pay; each order id pays once;
+  a signed intent fixes pocket, merchant, amount, order and deadline, so a relayer cannot alter any of
+  them. State updates happen before token transfers (CEI) and transfers use SafeERC20.
+- **Auditability:** every creation, funding, payment, cap change, pause, revoke and withdrawal emits
+  an event; the web app's Pocket page renders the `PocketPaid` trail straight from chain logs.
+
+### Live demo (web)
+
+The web app builds as a fully static site pointed at the deployment above
+(`NEXT_PUBLIC_POCKET_AEVUM=0x837a…`, `NEXT_PUBLIC_CHECKOUT_AEVUM=0x7025…`,
+`NEXT_PUBLIC_DEPLOY_BLOCK_AEVUM=4719986`). To reproduce the static demo build:
+
+```bash
+cd web
+mv src/app/api /tmp/api-aside && mv src/app/receipts /tmp/receipts-aside   # server-only routes aside
+NEXT_STATIC_EXPORT=1 pnpm build    # writes web/out/ (basePath /agentpocket)
+mv /tmp/api-aside src/app/api && mv /tmp/receipts-aside src/app/receipts
+```
+
+The static build keeps every standard (non-gasless) flow — setup check, Pocket, Pay, Activity,
+Checkout — and drops only the server-side gasless relayer and the dynamic receipt pages.
+For a hosted demo, deploy `web/` to Vercel as described in
+[Deploy the web app to Vercel](#deploy-the-web-app-to-vercel) with the env values above, or serve
+`web/out/` from any static host under the `/agentpocket` path.
+
+---
+
 ## Contents
 
+- [Live deployment — Aevum testnet](#live-deployment--aevum-testnet-chain-44005)
 - [Quickstart (5 minutes, no funds needed)](#quickstart-5-minutes-no-funds-needed)
 - [Network details](#network-details)
 - [Get test tokens](#get-test-tokens)
